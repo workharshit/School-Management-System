@@ -1,0 +1,490 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ----------------------------------------------------
+    // SINGLE HARDCODED SUPERADMIN LOCK (Anti-Hacker Guard)
+    // Configure these two values with your own SuperAdmin UID + email before deploying.
+    // ----------------------------------------------------
+    function superAdminUid() {
+      return 'REPLACE_WITH_SUPERADMIN_UID';
+    }
+
+    function superAdminEmail() {
+      return 'superadmin@publicschool.example.org';
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function getRole() {
+      return request.auth.token.role;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getRole() == role;
+    }
+
+    // Strict Single-SuperAdmin identity lock (locked to exact single UID + email)
+    function isSuperAdmin() {
+      return isAuthenticated()
+        && request.auth.uid == superAdminUid()
+        && request.auth.token.email == superAdminEmail();
+    }
+
+    function isGeneralAdmin() {
+      return isEmailVerified() && hasRole('admin');
+    }
+
+    function isTeacher() {
+      return isEmailVerified() && hasRole('teacher');
+    }
+
+    function isAccountant() {
+      return isEmailVerified() && hasRole('accountant');
+    }
+
+    function isSupportAdmin() {
+      return isEmailVerified() && hasRole('it_support');
+    }
+
+    function isAppAdmin() {
+      return isEmailVerified() && hasRole('app_admin');
+    }
+
+    function isAdmissionsOfficer() {
+      return isEmailVerified() && hasRole('admissions_officer');
+    }
+
+    function isCounsellor() {
+      return isEmailVerified() && hasRole('counsellor');
+    }
+
+    function isRegistrar() {
+      return isEmailVerified() && hasRole('registrar');
+    }
+
+    function isAnyStaff() {
+      return isSuperAdmin() || (
+        isEmailVerified() && (getRole() in [
+          'admin',
+          'teacher',
+          'accountant',
+          'it_support',
+          'app_admin',
+          'admissions_officer',
+          'counsellor',
+          'registrar'
+        ])
+      );
+    }
+
+    function isStudentOrGuardian(targetStudentId) {
+      return isAuthenticated() && (
+        request.auth.token.studentId == targetStudentId ||
+        (('linkedStudentIds' in request.auth.token) && (targetStudentId in request.auth.token.linkedStudentIds)) ||
+        (('email' in request.auth.token) && request.auth.token.email == (targetStudentId.lower() + '@student.publicschool.example.org'))
+      );
+    }
+
+    // Teacher is strictly scoped to ONLY their assigned class(es), verified either by
+    // signed Firebase custom claim 'assignedClassIds' OR the class document's 'classTeacherEmail'.
+    function isAssignedTeacher(classId) {
+      return isAuthenticated() && isTeacher() && (
+        (('assignedClassIds' in request.auth.token) && (classId in request.auth.token.assignedClassIds)) ||
+        (
+          exists(/databases/$(database)/documents/classes/$(classId)) &&
+          get(/databases/$(database)/documents/classes/$(classId)).data.classTeacherEmail == request.auth.token.email
+        )
+      );
+    }
+
+    function isStudentInClass(classId) {
+      return isAuthenticated() && (
+        request.auth.token.classId == classId ||
+        (('linkedClassIds' in request.auth.token) && (classId in request.auth.token.linkedClassIds))
+      );
+    }
+
+    // ----------------------------------------------------
+    // Admin Account Hardening (Zero-List Policy)
+    // ----------------------------------------------------
+    match /admin_profiles/{uid} {
+      allow list: if false;
+      allow get: if isAuthenticated() && (
+        isSuperAdmin() || (isAnyStaff() && request.auth.uid == uid)
+      );
+      allow write: if false; // Managed exclusively server-side
+    }
+
+    match /staff_directory/{uid} {
+      allow read, write: if false; // Server-side SuperAdmin API only
+    }
+
+    match /admin_otp_challenges/{challengeId} {
+      allow read, write: if false; // Server-side OTP verification only
+    }
+
+    // ----------------------------------------------------
+    // Users Collection (Only SuperAdmin can create/promote staff)
+    // ----------------------------------------------------
+    match /users/{uid} {
+      allow read: if isSuperAdmin() || isOwner(uid);
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isOwner(uid) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'roleId', 'disabled', 'studentId', 'linkedStudentIds', 'assignedClassIds', 'classId'
+        ])
+      );
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // ----------------------------------------------------
+    // Roles Metadata (Staff read only, SuperAdmin write only)
+    // ----------------------------------------------------
+    match /roles/{roleId} {
+      allow read: if isAnyStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Classes
+    // - SuperAdmin, General Admin, Registrar: full read & manage
+    // - Finance Admin, Support Admin, Admissions Officer: read class directory
+    // - Assigned Teacher: read ONLY their own assigned class folder
+    // - Normal users / Students: DENIED
+    // ----------------------------------------------------
+    match /classes/{classId} {
+      allow get: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAccountant()
+        || isSupportAdmin()
+        || isAdmissionsOfficer()
+        || isRegistrar()
+        || isAssignedTeacher(classId);
+
+      allow list: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAccountant()
+        || isSupportAdmin()
+        || isAdmissionsOfficer()
+        || isRegistrar()
+        || (isTeacher() && resource.data.classTeacherEmail == request.auth.token.email);
+
+      allow create, update: if isSuperAdmin() || isGeneralAdmin() || isRegistrar();
+      allow delete: if isSuperAdmin() || isGeneralAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Students Collection
+    // - SuperAdmin & General Admin: read & manage (including portalPassword)
+    // - Registrar: read & manage students (cannot alter portalPassword or privilege keys)
+    // - Finance Admin, Support Admin, Counsellor: read-only lookup
+    // - Teacher: read/create/update ONLY within their own assigned class
+    // - Student/Guardian: strictly READ-ONLY own profile (get only, zero list)
+    // - Android App Admin / Normal Public Users: DENIED
+    // ----------------------------------------------------
+    match /students/{studentId} {
+      allow get: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAccountant()
+        || isSupportAdmin()
+        || isCounsellor()
+        || isRegistrar()
+        || isAssignedTeacher(resource.data.classId)
+        || isStudentOrGuardian(studentId);
+
+      allow list: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAccountant()
+        || isSupportAdmin()
+        || isCounsellor()
+        || isRegistrar()
+        || isAssignedTeacher(resource.data.classId);
+
+      allow create: if isSuperAdmin() || (
+        (isGeneralAdmin() || isRegistrar() || isAssignedTeacher(request.resource.data.classId)) &&
+        !request.resource.data.keys().hasAny(['role', 'assignedClassIds', 'isSuperAdmin'])
+      );
+
+      allow update: if isSuperAdmin() || (
+        isGeneralAdmin() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'assignedClassIds', 'isSuperAdmin'
+        ])
+      ) || (
+        isRegistrar() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'assignedClassIds', 'isSuperAdmin', 'portalPassword'
+        ])
+      ) || (
+        isAssignedTeacher(resource.data.classId) &&
+        request.resource.data.classId == resource.data.classId &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'assignedClassIds', 'isSuperAdmin', 'portalPassword'
+        ])
+      );
+
+      allow delete: if isSuperAdmin();
+
+      // Confidential Counseling Notes: SuperAdmin & Counsellor ONLY
+      match /counseling_notes/{noteId} {
+        allow read, write: if isSuperAdmin() || isCounsellor();
+      }
+    }
+
+    // ----------------------------------------------------
+    // Enrollments Collection
+    // ----------------------------------------------------
+    match /enrollments/{enrollmentId} {
+      allow read: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isRegistrar()
+        || isAssignedTeacher(resource.data.classId)
+        || isStudentOrGuardian(resource.data.studentId);
+      allow write: if isSuperAdmin() || isGeneralAdmin() || isRegistrar();
+    }
+
+    // ----------------------------------------------------
+    // Daily Attendance (SuperAdmin, General Admin, Assigned Teacher; Student read-only own)
+    // ----------------------------------------------------
+    match /attendance/{attendanceId} {
+      allow read: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || isStudentOrGuardian(resource.data.studentId);
+
+      allow create: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(request.resource.data.classId);
+
+      allow update: if isSuperAdmin()
+        || isGeneralAdmin()
+        || (
+          isAssignedTeacher(resource.data.classId) &&
+          isAssignedTeacher(request.resource.data.classId)
+        );
+
+      allow delete: if isSuperAdmin() || isGeneralAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Grades & Results (SuperAdmin, General Admin, Assigned Teacher)
+    // ----------------------------------------------------
+    match /grades/{gradeId} {
+      allow read: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || (isStudentOrGuardian(resource.data.studentId) && resource.data.isPublished == true);
+
+      allow create: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(request.resource.data.classId);
+
+      allow update: if isSuperAdmin()
+        || isGeneralAdmin()
+        || (
+          isAssignedTeacher(resource.data.classId) &&
+          isAssignedTeacher(request.resource.data.classId)
+        );
+
+      allow delete: if isSuperAdmin() || isGeneralAdmin();
+    }
+
+    match /results/{resultId} {
+      allow read: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || (isStudentOrGuardian(resource.data.studentId) && resource.data.published == true);
+
+      allow create: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(request.resource.data.classId);
+
+      allow update: if isSuperAdmin()
+        || isGeneralAdmin()
+        || (
+          isAssignedTeacher(resource.data.classId) &&
+          isAssignedTeacher(request.resource.data.classId)
+        );
+
+      allow delete: if isSuperAdmin() || isGeneralAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Admit Cards (SuperAdmin, General Admin, Assigned Teacher; Students read ONLY published own class cards)
+    // ----------------------------------------------------
+    match /admit_cards/{cardId} {
+      allow read: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || (resource.data.published == true && isStudentInClass(resource.data.classId));
+
+      allow create: if isSuperAdmin()
+        || isGeneralAdmin()
+        || isAssignedTeacher(request.resource.data.classId);
+
+      allow update: if isSuperAdmin()
+        || isGeneralAdmin()
+        || (
+          isAssignedTeacher(resource.data.classId) &&
+          isAssignedTeacher(request.resource.data.classId)
+        );
+
+      allow delete: if isSuperAdmin() || isGeneralAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Financial Data (Fees, Invoices, Payments)
+    // - SuperAdmin, General Admin & Finance Admin (accountant): read & create/update/delete invoices
+    // - Assigned Teacher: read own class fee status ONLY
+    // - Student/Guardian: read ONLY own invoices
+    // ----------------------------------------------------
+    match /fees/{feeId} {
+      allow read: if isSuperAdmin() || isAccountant() || isGeneralAdmin() || isTeacher();
+      allow write: if isSuperAdmin() || isAccountant() || isGeneralAdmin();
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if isSuperAdmin()
+        || isAccountant()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || isStudentOrGuardian(resource.data.studentId);
+      allow create, update, delete: if isSuperAdmin() || isAccountant() || isGeneralAdmin();
+    }
+
+    match /fee_invoices/{invoiceId} {
+      allow read: if isSuperAdmin()
+        || isAccountant()
+        || isGeneralAdmin()
+        || isAssignedTeacher(resource.data.classId)
+        || isStudentOrGuardian(resource.data.studentId);
+      allow create, update, delete: if isSuperAdmin() || isAccountant() || isGeneralAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isSuperAdmin()
+        || isAccountant()
+        || isGeneralAdmin()
+        || isStudentOrGuardian(resource.data.studentId);
+      allow write: if isSuperAdmin() || isAccountant() || isGeneralAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Consolidated Audit Logs (Immutable, SuperAdmin & Support Admin Read Only)
+    // ----------------------------------------------------
+    match /audit_logs/{logId} {
+      allow read: if isSuperAdmin() || isSupportAdmin();
+      allow write: if false;
+    }
+
+    match /audit_log/{logId} {
+      allow read, write: if false;
+    }
+
+    // ----------------------------------------------------
+    // Staff Invites & System Settings (SuperAdmin Write Only)
+    // ----------------------------------------------------
+    match /staff_invites/{inviteId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /settings/{settingId} {
+      allow read: if isAnyStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Public Website CMS (News, Circulars, Campus Updates, Gallery, Events)
+    // Readable publicly; writable ONLY by SuperAdmin & Android App Admin
+    // ----------------------------------------------------
+    match /news_posts/{postId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    match /circulars/{circularId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    match /campus_updates/{postId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    match /school_gallery/{itemId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    match /cms_public/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAppAdmin();
+    }
+
+    // Practice Tests managed via authenticated Next.js API (/api/tests)
+    match /practice_tests/{testId} {
+      allow read, write: if false;
+    }
+
+    // ----------------------------------------------------
+    // Maker-Checker Approval Queue (SuperAdmin Only Approve/Reject)
+    // Teachers & Accountants can create 'Pending' requests; read ONLY their own.
+    // ----------------------------------------------------
+    match /pending_approvals/{approvalId} {
+      allow read: if isSuperAdmin() || (
+        isAnyStaff() && resource.data.requestedBy == request.auth.token.email
+      );
+      allow create: if isSuperAdmin() || (
+        isAnyStaff() &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.requestedBy == request.auth.token.email &&
+        (!('classId' in request.resource.data) || isGeneralAdmin() || isAccountant() || isAssignedTeacher(request.resource.data.classId))
+      );
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ----------------------------------------------------
+    // Applications (Admissions)
+    // - Public create-only with validation
+    // - Read: SuperAdmin, General Admin, Support Admin (Read-Only), Admissions Officer
+    // - Update: SuperAdmin, General Admin, Admissions Officer
+    // - Delete: SuperAdmin only
+    // ----------------------------------------------------
+    match /applications/{applicationId} {
+      allow create: if request.resource.data.status == 'Pending'
+        && request.resource.data.studentName is string
+        && request.resource.data.studentName.size() >= 2
+        && request.resource.data.studentName.size() <= 120
+        && request.resource.data.guardianPhone is string
+        && request.resource.data.guardianPhone.size() >= 10
+        && request.resource.data.guardianPhone.size() <= 20;
+      allow read: if isSuperAdmin() || isGeneralAdmin() || isSupportAdmin() || isAdmissionsOfficer();
+      allow update: if isSuperAdmin() || isGeneralAdmin() || isAdmissionsOfficer();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Default Deny Everything Else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

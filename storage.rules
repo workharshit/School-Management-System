@@ -1,0 +1,82 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function superAdminUid() {
+      return 'REPLACE_WITH_SUPERADMIN_UID';
+    }
+
+    function superAdminEmail() {
+      return 'superadmin@publicschool.example.org';
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated()
+        && request.auth.uid == superAdminUid()
+        && request.auth.token.email == superAdminEmail();
+    }
+
+    function isAssignedTeacher(classId) {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && request.auth.token.role == 'teacher'
+        && ('assignedClassIds' in request.auth.token)
+        && (classId in request.auth.token.assignedClassIds);
+    }
+
+    function isStudentOrGuardian(studentId) {
+      return isAuthenticated() && (
+        request.auth.token.studentId == studentId ||
+        (('linkedStudentIds' in request.auth.token) && (studentId in request.auth.token.linkedStudentIds))
+      );
+    }
+
+    // Public website assets (images, brochures, circulars) - SuperAdmin write only
+    match /public/{allPaths=**} {
+      allow read: if true;
+      allow write: if isSuperAdmin()
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Class-scoped student attachments - Teacher can upload ONLY for assigned classId
+    match /classes/{classId}/students/{studentId}/{allPaths=**} {
+      allow read: if isSuperAdmin()
+        || isAssignedTeacher(classId)
+        || isStudentOrGuardian(studentId);
+      allow write: if (isSuperAdmin() || isAssignedTeacher(classId))
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Student documents (strictly read-only for the student/guardian, write only by SuperAdmin)
+    match /students/{studentId}/{allPaths=**} {
+      allow read: if isSuperAdmin() || isStudentOrGuardian(studentId);
+      allow write: if isSuperAdmin()
+        && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Admissions attachments
+    match /admissions/{applicationId}/{fileName} {
+      allow read: if isSuperAdmin()
+        || (isAuthenticated() && request.auth.token.email_verified == true && request.auth.token.role == 'admissions_officer');
+      allow create: if request.resource.size < 5 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*')
+            || request.resource.contentType == 'application/pdf');
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // Admin backups - single SuperAdmin only
+    match /admin/{allPaths=**} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "public-school-portal",
+  "version": "1.0.0",
+  "description": "Open-source K-12 school management platform with public website, admissions workflow, student/parent portal, and role-based admin workspace.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests/store",
+    "test:rules": "vitest run tests/rules",
+    "emulators": "npx firebase-tools emulators:start --only firestore,auth"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "^7.0.10",
+    "@sendgrid/mail": "^8.1.6",
+    "firebase": "^11.4.0",
+    "next": "^15.1.7",
+    "pdf-lib": "^1.17.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-hook-form": "^7.92.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "@types/node": "^22.13.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "autoprefixer": "^10.7.1",
+    "firebase-tools": "^13.31.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

@@ -196,8 +196,8 @@ The `/admin` workspace enforces strict **Role-Based Access Control (RBAC)** acro
 ### 1. Clone & Install Dependencies
 
 ```bash
-git clone https://github.com/<your-username>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/workharshit/School-Management-System.git
+cd School-Management-System
 
 # Install Next.js app dependencies
 npm install

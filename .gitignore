@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+/.pnp
+.pnp.*
+
+# Next.js build output
+/.next/
+/out/
+
+# Local runtime data & caches (NEVER commit student/fee data)
+.school-sync-cache.json
+*.log
+*.tsbuildinfo
+
+# Environment variables (NEVER commit secrets)
+.env
+.env*.local
+.env.production
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
